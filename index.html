@@ -153,6 +153,7 @@ const VIDEOS = [
 ];
 
 const loader = new THREE.TextureLoader();
+loader.setCrossOrigin('anonymous');
 const contentTextures = PHOTOS.map(name => {
   const tex = loader.load('photos/' + encodeURIComponent(name), (t) => {
     // Center-crop to 1:1 via UV offset/repeat
