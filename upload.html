@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Add to the Loop</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a0a;
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro', system-ui, sans-serif;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .logo {
+    width: 180px;
+    margin-bottom: 48px;
+    opacity: 0.9;
+  }
+
+  .upload-area {
+    width: 100%;
+    max-width: 340px;
+    aspect-ratio: 1;
+    border: 2px dashed rgba(255,255,255,0.2);
+    border-radius: 20px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.3s ease;
+    position: relative;
+    overflow: hidden;
+  }
+  .upload-area:active {
+    transform: scale(0.97);
+  }
+  .upload-area.has-preview {
+    border-color: rgba(255,255,255,0.4);
+  }
+  .upload-area.uploading {
+    pointer-events: none;
+    opacity: 0.6;
+  }
+
+  .upload-icon {
+    font-size: 48px;
+    margin-bottom: 16px;
+    opacity: 0.5;
+  }
+  .upload-text {
+    font-size: 17px;
+    font-weight: 500;
+    opacity: 0.6;
+  }
+  .upload-sub {
+    font-size: 13px;
+    opacity: 0.35;
+    margin-top: 6px;
+  }
+
+  .preview-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 18px;
+  }
+
+  .upload-area .overlay-text {
+    position: absolute;
+    bottom: 16px;
+    left: 0; right: 0;
+    text-align: center;
+    font-size: 13px;
+    opacity: 0.7;
+    text-shadow: 0 1px 8px rgba(0,0,0,0.8);
+    display: none;
+  }
+  .upload-area.has-preview .overlay-text { display: block; }
+  .upload-area.has-preview .upload-icon,
+  .upload-area.has-preview .upload-text,
+  .upload-area.has-preview .upload-sub { display: none; }
+
+  input[type="file"] { display: none; }
+
+  .submit-btn {
+    width: 100%;
+    max-width: 340px;
+    margin-top: 20px;
+    padding: 16px;
+    border: none;
+    border-radius: 14px;
+    background: #fff;
+    color: #000;
+    font-size: 17px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.2s;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(8px);
+  }
+  .submit-btn.visible {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+  .submit-btn:active {
+    transform: scale(0.97);
+    background: #e0e0e0;
+  }
+  .submit-btn:disabled {
+    opacity: 0.4;
+    pointer-events: none;
+  }
+
+  .status {
+    margin-top: 16px;
+    font-size: 15px;
+    opacity: 0;
+    transition: opacity 0.3s;
+    text-align: center;
+  }
+  .status.show { opacity: 0.7; }
+  .status.success { color: #6fcf97; opacity: 1; }
+  .status.error { color: #f87171; opacity: 1; }
+
+  .another-btn {
+    margin-top: 12px;
+    padding: 12px 24px;
+    border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 10px;
+    background: transparent;
+    color: #fff;
+    font-size: 15px;
+    font-family: inherit;
+    cursor: pointer;
+    display: none;
+  }
+  .another-btn.visible { display: block; }
+  .another-btn:active { background: rgba(255,255,255,0.1); }
+</style>
+</head>
+<body>
+
+<img src="Logo_Existence_Wht_1.svg" class="logo" alt="Existence">
+
+<div class="upload-area" id="uploadArea">
+  <div class="upload-icon">+</div>
+  <div class="upload-text">Tap to add a photo</div>
+  <div class="upload-sub">It'll appear on the office screen</div>
+  <div class="overlay-text">Tap to change</div>
+</div>
+
+<input type="file" id="fileInput" accept="image/*">
+
+<button class="submit-btn" id="submitBtn">Add to the Loop</button>
+
+<div class="status" id="status"></div>
+<button class="another-btn" id="anotherBtn">Add another</button>
+
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+const SUPABASE_URL = 'https://evxibanqsillavntiqul.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_BLiO1_y47Uh1YT9U0-1BbQ_DhuSsyXf';
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const BUCKET = 'Uploads';
+
+const uploadArea = document.getElementById('uploadArea');
+const fileInput = document.getElementById('fileInput');
+const submitBtn = document.getElementById('submitBtn');
+const status = document.getElementById('status');
+const anotherBtn = document.getElementById('anotherBtn');
+
+let selectedFile = null;
+
+uploadArea.addEventListener('click', () => fileInput.click());
+
+fileInput.addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  selectedFile = file;
+
+  // Show preview
+  const existing = uploadArea.querySelector('.preview-img');
+  if (existing) existing.remove();
+
+  const img = document.createElement('img');
+  img.className = 'preview-img';
+  img.src = URL.createObjectURL(file);
+  uploadArea.prepend(img);
+  uploadArea.classList.add('has-preview');
+  submitBtn.classList.add('visible');
+  status.className = 'status';
+  status.textContent = '';
+  anotherBtn.classList.remove('visible');
+});
+
+submitBtn.addEventListener('click', async () => {
+  if (!selectedFile) return;
+
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'Uploading...';
+  uploadArea.classList.add('uploading');
+  status.className = 'status show';
+  status.textContent = 'Sending to the loop...';
+
+  try {
+    const ext = selectedFile.name.split('.').pop().toLowerCase();
+    const uniqueName = 'loop_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '.' + ext;
+
+    const { error } = await supabase.storage.from(BUCKET).upload(uniqueName, selectedFile, {
+      cacheControl: '3600',
+      upsert: false,
+    });
+
+    if (error) throw error;
+
+    status.className = 'status success';
+    status.textContent = "You're in the loop.";
+    submitBtn.classList.remove('visible');
+    anotherBtn.classList.add('visible');
+  } catch (err) {
+    status.className = 'status error';
+    status.textContent = 'Something went wrong. Try again?';
+    console.error(err);
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Add to the Loop';
+    uploadArea.classList.remove('uploading');
+  }
+});
+
+anotherBtn.addEventListener('click', () => {
+  selectedFile = null;
+  fileInput.value = '';
+  const existing = uploadArea.querySelector('.preview-img');
+  if (existing) existing.remove();
+  uploadArea.classList.remove('has-preview', 'uploading');
+  submitBtn.textContent = 'Add to the Loop';
+  submitBtn.disabled = false;
+  submitBtn.classList.remove('visible');
+  status.className = 'status';
+  anotherBtn.classList.remove('visible');
+});
+</script>
+</body>
+</html>

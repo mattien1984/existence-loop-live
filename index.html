@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Existence Loop</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+// ─── SUPABASE ─────────────────────────────────────────────────────
+const SUPABASE_URL = 'https://evxibanqsillavntiqul.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_BLiO1_y47Uh1YT9U0-1BbQ_DhuSsyXf';
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const BUCKET = 'Uploads';
+
+// ─── CONFIG ───────────────────────────────────────────────────────
+const SQUARE_SIZE  = 2.2;        // world units per square
+const COLS         = 32;         // grid columns — wider spread
+const ROWS         = 20;         // grid rows — taller spread
+const FILL_RATE    = 0.14;       // ~14% of grid cells filled — sparser
+const Z_DEPTH      = 140;        // total depth of the field
+const Z_NEAR       = 5;          // recycle point (behind camera)
+const SPEED        = 2;          // camera drift speed (world units per second)
+const LOGO_DEPTH   = 14;         // logo distance from camera (= bokeh focal plane)
+
+// Placeholder content colors — muted editorial
+const COLORS = [
+  0x2a3a5c, 0x1e4d6e, 0x1a5a4a, 0x3d2a5c, 0x5c2a3a,
+  0x2a4a3a, 0x3a2a4a, 0x4a3a2a, 0x2a3a4a, 0x3a4a5a,
+  0x384858, 0x2d4a3d, 0x4d3a2d, 0x2d3a4d, 0x3d4a3a,
+  0x1a2a3a, 0x3a1a2a, 0x2a3a2a, 0x4a2a4a, 0x2a4a5a,
+];
+
+// ─── SCENE SETUP ──────────────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // native resolution, capped at 2x
+renderer.setClearColor(0x000000);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x000000, 0.018);
+
+const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 300);
+camera.position.set(0, 0, 10);
+
+// ─── GRID BACKGROUND (3D plane at the very back) ─────────────────
+// Rendered inside the scene so it's naturally behind all squares
+const gridBgTex = new THREE.TextureLoader().load('Grid-back.png');
+gridBgTex.minFilter = THREE.LinearFilter;
+// At LOGO_DEPTH + 120 distance with FOV 65°, visible area ≈ 340×190
+const gridBgGeo = new THREE.PlaneGeometry(400, 250);
+const gridBgMat = new THREE.MeshBasicMaterial({
+  map: gridBgTex,
+  transparent: true,
+  opacity: 0.3,
+  depthWrite: false,
+  fog: false, // don't let fog darken the grid
+});
+const gridBgMesh = new THREE.Mesh(gridBgGeo, gridBgMat);
+scene.add(gridBgMesh);
+
+// ─── HASH FRAME TEXTURE (from Hash_2.svg, viewBox-cropped to square) ──
+let hashTexture;
+{
+  const hc = document.createElement('canvas');
+  hc.width = 512; hc.height = 512;
+  hashTexture = new THREE.CanvasTexture(hc);
+  hashTexture.minFilter = THREE.LinearFilter;
+  hashTexture.magFilter = THREE.LinearFilter;
+
+  // Fetch SVG, rewrite viewBox to crop to the square region, render via blob
+  fetch('Hash_2.svg').then(r => r.text()).then(svgText => {
+    // Exact bounds: brackets span (360.75, 495.73) to (719.26, 854.28) = ~358.5 square
+    // Center: (540.0, 675.0). Use 360x360 centered for clean square crop.
+    const cropped = svgText
+      .replace(/viewBox="[^"]*"/, 'viewBox="360 495 360 360"')
+      .replace(/<svg /, '<svg width="512" height="512" ');
+    const blob = new Blob([cropped], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      const hx = hc.getContext('2d');
+      hx.drawImage(img, 0, 0, 512, 512);
+      hashTexture.needsUpdate = true;
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  });
+}
+
+// ─── CONTENT TEXTURES (DTS Photos) ──────────────────────────────
+const PHOTOS = [
+  'DTS_BANDITS_PALI_MENDEZ_Photos_ID14216.jpg',
+  'DTS_BY_WATER_Daniel_Farò_Photos_ID7962.jpg',
+  'DTS_CHILL_DUDES_Daniel_Farò_Photos_ID13365.jpg',
+  'DTS_CRASH_OUT_JELLY_LUISE_Photos_ID14098.jpg',
+  'DTS_CURATIVE_Chris_Abatzis_Photos_ID7698.jpg',
+  'DTS_FLASHBACK_Agustín_Farías_Photos_ID12598.jpg',
+  'DTS_Forager__Daniel_Farò_Photos_ID11575.jpg',
+  'DTS_Forager__Daniel_Farò_Photos_ID11578.jpg',
+  'DTS_Forager__Daniel_Farò_Photos_ID11592.jpg',
+  'DTS_HI-TREK_Fanette_Guilloud_Photos_ID11213.jpg',
+  'DTS_Identity_Alex_Tan_Photos_ID3688.jpg',
+  'DTS_Misc_1_(Nick_Fancher)_Nick_Fancher_Photos_ID6774.jpg',
+  'DTS_PLAYER_TWO_JELLY_LUISE_Photos_ID13457.jpg',
+  'DTS_PLAYER_TWO_JELLY_LUISE_Photos_ID13462.jpg',
+  'DTS_PLAYER_TWO_JELLY_LUISE_Photos_ID13472.jpg',
+  'DTS_PLAYER_TWO_JELLY_LUISE_Photos_ID13487.jpg',
+  'DTS_SNOWBOUND_Daniel_Farò_Photos_ID12425.jpg',
+  'DTS_Shadow_Tech_Fanette_Guilloud_Photos_ID9369.jpg',
+  'DTS_THE_LEADER__Daniel_Farò_Photos_ID9562.jpg',
+  'DTS_Tone_Chris_Abatzis_Photos_ID5652.jpg',
+  'DTS_Tradition_Chris_Abatzis_Photos_ID9162.jpg',
+  'DTS_Warm_Up_Daniel_Farò_Photos_ID7101.jpg',
+  'DTS_la_calma_Parole_Dure_Photos_ID5854.jpg',
+  'DTS_my_own_summer_Daniel_Farò_Photos_ID9741.jpg',
+  'DTS_reconnect_Chris_Abatzis_Photos_ID6000.jpg',
+];
+
+const VIDEOS = [
+  'DTS_ABSTRACT_EARTH_Joey_Bania_Clips_ID69.mp4',
+  'DTS_CHILL_DUDES_Joey_Bania_Clips_ID700.mp4',
+  'DTS_Day_Tripping_Agustin_Farias_Clips_ID320_2.mp4',
+  'DTS_Get_Down_Seth_Dunlop_Clips_ID275.mp4',
+  'DTS_IRL_ESCAPISM_Joey_Bania_Clips_ID128.mp4',
+  'DTS_IRL_ESCAPISM_Joey_Bania_Clips_ID129.mp4',
+  'DTS_IRL_ESCAPISM_Joey_Bania_Clips_ID138.mp4',
+  'DTS_OFF_GRID_Joey_Bania_Clips_ID417.mp4',
+  'DTS_OVERTIME_Joey_Bania_Clips_ID688.mp4',
+  'DTS_Praia_Agustin_Farias_Clips_ID206.mp4',
+  'DTS_Praia_Agustin_Farias_Clips_ID207.mp4',
+  'DTS_Praia_Agustin_Farias_Clips_ID209.mp4',
+  'f1420925184.mp4',
+  'f1421074944.mp4',
+  'f1421928960.mp4',
+  'f1422200320.mp4',
+];
+
+const loader = new THREE.TextureLoader();
+const contentTextures = PHOTOS.map(name => {
+  const tex = loader.load('photos/' + encodeURIComponent(name), (t) => {
+    // Center-crop to 1:1 via UV offset/repeat
+    const img = t.image;
+    const aspect = img.width / img.height;
+    if (aspect > 1) {
+      t.repeat.set(1 / aspect, 1);
+      t.offset.set((1 - 1 / aspect) / 2, 0);
+    } else {
+      t.repeat.set(1, aspect);
+      t.offset.set(0, (1 - aspect) / 2);
+    }
+  });
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return tex;
+});
+
+// ─── VIDEO TEXTURES ─────────────────────────────────────────────
+// Already cropped to 1:1 512x512 by ffmpeg — no UV adjustment needed
+const videoElements = [];
+const videoTextures = VIDEOS.map(name => {
+  const vid = document.createElement('video');
+  vid.src = 'videos/' + name;
+  vid.loop = true;
+  vid.muted = true;
+  vid.playsInline = true;
+  vid.preload = 'auto';
+  // Don't autoplay — only play when visible near camera
+  videoElements.push(vid);
+  const tex = new THREE.VideoTexture(vid);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return tex;
+});
+
+// Combined pool: photos + videos
+const allTextures = [...contentTextures, ...videoTextures];
+
+// ─── SHUFFLE BAG (no repeats until full cycle) ──────────────────
+let shuffleBag = [];
+function nextTextureIdx() {
+  if (shuffleBag.length === 0) {
+    // Refill and shuffle
+    shuffleBag = Array.from({ length: allTextures.length }, (_, i) => i);
+    for (let i = shuffleBag.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffleBag[i], shuffleBag[j]] = [shuffleBag[j], shuffleBag[i]];
+    }
+  }
+  return shuffleBag.pop();
+}
+
+// ─── SHARED GEOMETRY ─────────────────────────────────────────────
+// Reuse geometry across all squares for performance
+const contentGeo = new THREE.PlaneGeometry(SQUARE_SIZE, SQUARE_SIZE);
+const hashGeo = new THREE.PlaneGeometry(SQUARE_SIZE * 1.01, SQUARE_SIZE * 1.01);
+
+// ─── BLUR SHADER (per-square depth blur) ─────────────────────────
+// 13-tap Gaussian blur controlled by a blurAmount uniform (0 = sharp, 1 = max blur)
+const blurVertexShader = `
+  uniform vec2 uvOffset;
+  uniform vec2 uvRepeat;
+  varying vec2 vUv;
+  void main() {
+    vUv = uv * uvRepeat + uvOffset; // apply center-crop transform
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+const blurFragmentShader = `
+  uniform sampler2D map;
+  uniform float opacity;
+  uniform float blurAmount;
+  uniform vec2 texelSize; // 1/textureWidth, 1/textureHeight
+  varying vec2 vUv;
+  void main() {
+    float radius = blurAmount * 30.0; // max 30 texel radius — very noticeable
+    if (radius < 0.5) {
+      // Sharp — single sample for performance
+      vec4 c = texture2D(map, vUv);
+      gl_FragColor = vec4(c.rgb, c.a * opacity);
+      return;
+    }
+    // 13-tap Gaussian blur
+    vec2 off1 = vec2(1.411764) * texelSize * radius;
+    vec2 off2 = vec2(3.294118) * texelSize * radius;
+    vec2 off3 = vec2(5.176471) * texelSize * radius;
+    vec4 color = texture2D(map, vUv) * 0.1964825501511404;
+    color += texture2D(map, vUv + vec2(off1.x, 0.0)) * 0.2969069646728344;
+    color += texture2D(map, vUv - vec2(off1.x, 0.0)) * 0.2969069646728344;
+    color += texture2D(map, vUv + vec2(off2.x, 0.0)) * 0.09447039785044732;
+    color += texture2D(map, vUv - vec2(off2.x, 0.0)) * 0.09447039785044732;
+    color += texture2D(map, vUv + vec2(off3.x, 0.0)) * 0.010381362401148057;
+    color += texture2D(map, vUv - vec2(off3.x, 0.0)) * 0.010381362401148057;
+    // Vertical pass
+    vec4 color2 = texture2D(map, vUv) * 0.1964825501511404;
+    color2 += texture2D(map, vUv + vec2(0.0, off1.y)) * 0.2969069646728344;
+    color2 += texture2D(map, vUv - vec2(0.0, off1.y)) * 0.2969069646728344;
+    color2 += texture2D(map, vUv + vec2(0.0, off2.y)) * 0.09447039785044732;
+    color2 += texture2D(map, vUv - vec2(0.0, off2.y)) * 0.09447039785044732;
+    color2 += texture2D(map, vUv + vec2(0.0, off3.y)) * 0.010381362401148057;
+    color2 += texture2D(map, vUv - vec2(0.0, off3.y)) * 0.010381362401148057;
+    vec4 final = (color + color2) * 0.5;
+    gl_FragColor = vec4(final.rgb, final.a * opacity);
+  }
+`;
+
+// ─── INDIVIDUAL SQUARES ──────────────────────────────────────────
+// Grid-aligned X/Y but each square at its own random Z depth.
+// Total squares = COLS * ROWS * FILL_RATE ≈ 56
+
+const gridW = COLS * SQUARE_SIZE;
+const gridH = ROWS * SQUARE_SIZE;
+const squares = [];
+
+function makeSquare(col, row) {
+  const texIdx = nextTextureIdx();
+
+  const tex = allTextures[texIdx];
+  const contentMat = new THREE.ShaderMaterial({
+    transparent: true,
+    uniforms: {
+      map: { value: tex },
+      opacity: { value: 1.0 },
+      blurAmount: { value: 1.0 },
+      texelSize: { value: new THREE.Vector2(1/512, 1/512) },
+      uvOffset: { value: new THREE.Vector2(tex.offset.x, tex.offset.y) },
+      uvRepeat: { value: new THREE.Vector2(tex.repeat.x, tex.repeat.y) },
+    },
+    vertexShader: blurVertexShader,
+    fragmentShader: blurFragmentShader,
+  });
+  const contentMesh = new THREE.Mesh(contentGeo, contentMat);
+
+  const hashMat = new THREE.MeshBasicMaterial({
+    map: hashTexture,
+    transparent: true, opacity: 0.85,
+    depthWrite: false,
+  });
+  const hashMesh = new THREE.Mesh(hashGeo, hashMat);
+  hashMesh.position.z = 0.01;
+
+  const group = new THREE.Group();
+  group.add(contentMesh);
+  group.add(hashMesh);
+
+  // Grid-aligned X/Y (centered)
+  group.position.x = col * SQUARE_SIZE - gridW / 2 + SQUARE_SIZE / 2;
+  group.position.y = -(row * SQUARE_SIZE - gridH / 2 + SQUARE_SIZE / 2);
+  // Random Z depth
+  group.position.z = -Math.random() * Z_DEPTH;
+
+  scene.add(group);
+  return { group, contentMat, hashMat, col, row, texIdx };
+}
+
+function recycleSquare(sq) {
+  // Pause old video if it was one
+  if (sq.texIdx >= contentTextures.length) {
+    const vidIdx = sq.texIdx - contentTextures.length;
+    videoElements[vidIdx].pause();
+  }
+  // Send to the back at a new random Z
+  const camZ = camera.position.z;
+  sq.group.position.z = camZ - Z_DEPTH - Math.random() * 20;
+  // New random grid position
+  sq.col = Math.floor(Math.random() * COLS);
+  sq.row = Math.floor(Math.random() * ROWS);
+  sq.group.position.x = sq.col * SQUARE_SIZE - gridW / 2 + SQUARE_SIZE / 2;
+  sq.group.position.y = -(sq.row * SQUARE_SIZE - gridH / 2 + SQUARE_SIZE / 2);
+  // New texture
+  const texIdx = nextTextureIdx();
+  sq.texIdx = texIdx;
+  const newTex = allTextures[texIdx];
+  sq.contentMat.uniforms.map.value = newTex;
+  sq.contentMat.uniforms.uvOffset.value.set(newTex.offset.x, newTex.offset.y);
+  sq.contentMat.uniforms.uvRepeat.value.set(newTex.repeat.x, newTex.repeat.y);
+}
+
+// Spawn initial squares
+const totalSquares = Math.floor(COLS * ROWS * FILL_RATE);
+for (let i = 0; i < totalSquares; i++) {
+  const col = Math.floor(Math.random() * COLS);
+  const row = Math.floor(Math.random() * ROWS);
+  squares.push(makeSquare(col, row));
+}
+
+// ─── LOGO (high-res SVG → canvas texture, pinned at focal dist) ──
+const LOGO_ASPECT = 423.48 / 107.14; // ≈ 3.95
+const logoW = 8;
+const logoH = logoW / LOGO_ASPECT;
+const logoGeo = new THREE.PlaneGeometry(logoW, logoH);
+
+// Custom shader: per-fragment fade where squares pass through the logo plane
+const MAX_OCCLUDERS = 6;
+const logoMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  // depthTest: true (default) — depth buffer hides logo behind blocks that render before it
+  uniforms: {
+    map: { value: null },
+    baseOpacity: { value: 0.85 },
+    // Each occluder: vec4(worldX, worldY, halfW, halfH) — only for blocks AT logo Z
+    occluders: { value: new Array(MAX_OCCLUDERS).fill(null).map(() => new THREE.Vector4(9999, 9999, 0, 0)) },
+    occluderCount: { value: 0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    varying vec3 vWorldPos;
+    void main() {
+      vUv = uv;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorldPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D map;
+    uniform float baseOpacity;
+    uniform vec4 occluders[${MAX_OCCLUDERS}];
+    uniform int occluderCount;
+    varying vec2 vUv;
+    varying vec3 vWorldPos;
+    void main() {
+      vec4 tex = texture2D(map, vUv);
+      float fade = 1.0;
+      for (int i = 0; i < ${MAX_OCCLUDERS}; i++) {
+        if (i >= occluderCount) break;
+        vec4 occ = occluders[i];
+        float dx = abs(vWorldPos.x - occ.x) / occ.z;
+        float dy = abs(vWorldPos.y - occ.y) / occ.w;
+        if (dx < 1.0 && dy < 1.0) {
+          float edge = max(dx, dy);
+          float f = smoothstep(0.92, 1.0, edge);
+          fade *= f;
+        }
+      }
+      gl_FragColor = vec4(tex.rgb, tex.a * baseOpacity * fade);
+    }
+  `,
+});
+
+const logoMesh = new THREE.Mesh(logoGeo, logoMat);
+logoMesh.position.set(0, 0, camera.position.z - LOGO_DEPTH);
+logoMesh.renderOrder = 500; // renders between behind-blocks (0) and in-front-blocks (999)
+scene.add(logoMesh); // back in the main scene — proper depth interaction
+
+// Render SVG to high-res canvas for crisp texture
+const logoImg = new Image();
+logoImg.onload = () => {
+  const lc = document.createElement('canvas');
+  lc.width = 4096;
+  lc.height = Math.round(4096 / LOGO_ASPECT);
+  const lx = lc.getContext('2d');
+  lx.drawImage(logoImg, 0, 0, lc.width, lc.height);
+  const logoTex = new THREE.CanvasTexture(lc);
+  logoTex.minFilter = THREE.LinearFilter;
+  logoTex.magFilter = THREE.LinearFilter;
+  logoMat.uniforms.map.value = logoTex;
+};
+logoImg.src = 'Logo_Existence_Wht_1.svg';
+
+// ─── ANIMATE ─────────────────────────────────────────────────────
+let lastTime = performance.now();
+function animate() {
+  requestAnimationFrame(animate);
+
+  const now = performance.now();
+  const dt = (now - lastTime) / 1000; // seconds
+  lastTime = now;
+
+  camera.position.z -= SPEED * dt;
+
+  for (const sq of squares) {
+    const relZ = sq.group.position.z - camera.position.z;
+
+    // Fade: invisible in far background, fade in as they approach
+    const dist = -relZ; // 0 = at camera, Z_DEPTH = farthest
+    let alpha = 0;
+    if (dist < 25) alpha = 1;                           // fully visible only when quite close
+    else if (dist < 90) alpha = 1 - (dist - 25) / 65;  // very slow fade-in over 65 units
+    // Beyond 90 = invisible (stays alpha 0)
+    if (relZ > -2.5) alpha = Math.max(0, Math.min(alpha, (-relZ) / 3));  // fade as it approaches camera
+    sq.contentMat.uniforms.opacity.value = alpha;
+    sq.hashMat.opacity = alpha * 0.85;
+    sq.hashMat.depthWrite = false; // hash frame never writes depth
+
+    // Render-order layering: blocks IN FRONT of logo render AFTER it (on top)
+    // so the logo naturally shows through as they become transparent via alpha blending.
+    // Blocks behind the logo render before it and write depth normally.
+    const logoZ = logoMesh.position.z;
+    const inFrontOfLogo = sq.group.position.z > logoZ + 2;
+    if (inFrontOfLogo) {
+      // Render after logo — block overlays logo with alpha blending
+      // Opaque block covers logo, fading block lets logo show through
+      sq.group.renderOrder = 999;
+      sq.contentMat.depthWrite = false;
+    } else {
+      // Behind or at logo — render before logo, normal depth
+      sq.group.renderOrder = 0;
+      sq.contentMat.depthWrite = true;
+    }
+
+    // Per-square depth blur: max blur when fading in (dist 60-90), sharp by dist 30
+    // Visible range: 0-90. Blur from 90 → 30, sharp from 30 → 0.
+    const BLUR_NEAR = 30;  // fully sharp at this distance
+    const BLUR_FAR = 80;   // fully blurred at this distance
+    const blurAmount = dist > BLUR_FAR ? 1.0 : dist > BLUR_NEAR ? (dist - BLUR_NEAR) / (BLUR_FAR - BLUR_NEAR) : 0;
+    sq.contentMat.uniforms.blurAmount.value = blurAmount;
+
+    // Sync UV crop from texture (async photo loads may update offset/repeat after creation)
+    const curTex = allTextures[sq.texIdx];
+    sq.contentMat.uniforms.uvOffset.value.set(curTex.offset.x, curTex.offset.y);
+    sq.contentMat.uniforms.uvRepeat.value.set(curTex.repeat.x, curTex.repeat.y);
+
+    // Play/pause video textures based on visibility
+    if (sq.texIdx >= contentTextures.length) {
+      const vid = videoElements[sq.texIdx - contentTextures.length];
+      if (alpha > 0.05 && vid.paused) vid.play();
+      else if (alpha <= 0.05 && !vid.paused) vid.pause();
+    }
+
+    // Scale up as they get closer (1x at far, ~1.6x at near)
+    const t = 1 - Math.max(0, Math.min(1, -relZ / Z_DEPTH));
+    const s = 1 + t * 0.6;
+    sq.group.scale.set(s, s, 1);
+
+    // Recycle if passed camera
+    if (relZ > Z_NEAR) recycleSquare(sq);
+  }
+
+  // Logo stays pinned at focal distance — always sharp through bokeh
+  logoMesh.position.z = camera.position.z - LOGO_DEPTH;
+
+  // Grid background follows camera at the very back
+  gridBgMesh.position.z = camera.position.z - LOGO_DEPTH - 120;
+
+  // Update logo occluders — only blocks passing through logo Z plane (±2 units)
+  // These get the clean per-fragment cutout effect as they cross through
+  {
+    const logoZ = logoMesh.position.z;
+    let oi = 0;
+    for (const sq of squares) {
+      if (oi >= MAX_OCCLUDERS) break;
+      const zDist = Math.abs(sq.group.position.z - logoZ);
+      if (zDist < 2) {
+        const s = sq.group.scale.x;
+        const hw = SQUARE_SIZE * s * 0.5;
+        logoMat.uniforms.occluders.value[oi].set(sq.group.position.x, sq.group.position.y, hw, hw);
+        oi++;
+      }
+    }
+    logoMat.uniforms.occluderCount.value = oi;
+    for (let i = oi; i < MAX_OCCLUDERS; i++) {
+      logoMat.uniforms.occluders.value[i].set(9999, 9999, 0, 0);
+    }
+  }
+
+  renderer.render(scene, camera);
+}
+
+animate();
+
+// ─── RESIZE ──────────────────────────────────────────────────────
+window.addEventListener('resize', () => {
+  const w = window.innerWidth, h = window.innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+});
+
+// ─── SUPABASE POLLING (live uploads from mobile) ──────────────────
+const knownUploads = new Set();
+const POLL_INTERVAL = 10000; // check every 10 seconds
+
+function addUploadedTexture(url) {
+  const tex = loader.load(url, (t) => {
+    t.crossOrigin = 'anonymous';
+    const img = t.image;
+    const aspect = img.width / img.height;
+    if (aspect > 1) {
+      t.repeat.set(1 / aspect, 1);
+      t.offset.set((1 - 1 / aspect) / 2, 0);
+    } else {
+      t.repeat.set(1, aspect);
+      t.offset.set(0, (1 - aspect) / 2);
+    }
+  });
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.crossOrigin = 'anonymous';
+  contentTextures.push(tex);
+  allTextures.push(tex);
+  // Reset shuffle bag so new content enters rotation
+  shuffleBag = [];
+}
+
+async function pollUploads() {
+  try {
+    const { data, error } = await supabase.storage.from(BUCKET).list('', {
+      limit: 500,
+      sortBy: { column: 'created_at', order: 'asc' },
+    });
+    if (error || !data) return;
+
+    for (const file of data) {
+      if (file.name === '.emptyFolderPlaceholder') continue;
+      if (knownUploads.has(file.name)) continue;
+      // Only load image files (skip videos for now — mobile uploads are photos)
+      const ext = file.name.split('.').pop().toLowerCase();
+      if (!['jpg', 'jpeg', 'png', 'webp', 'heic'].includes(ext)) continue;
+      knownUploads.add(file.name);
+      const { data: urlData } = supabase.storage.from(BUCKET).getPublicUrl(file.name);
+      addUploadedTexture(urlData.publicUrl);
+    }
+  } catch (e) {
+    console.warn('Poll error:', e);
+  }
+}
+
+// Initial load + recurring poll
+pollUploads();
+setInterval(pollUploads, POLL_INTERVAL);
+</script>
+</body>
+</html>
