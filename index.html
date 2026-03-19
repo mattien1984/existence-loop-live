@@ -583,7 +583,21 @@ async function pollUploads() {
       if (!imageExts.includes(ext) && !videoExts.includes(ext)) continue;
       knownUploads.add(file.name);
       const { data: urlData } = supabase.storage.from(BUCKET).getPublicUrl(file.name);
+      console.log('New upload found:', file.name, urlData.publicUrl);
       addUploadedTexture(urlData.publicUrl, videoExts.includes(ext));
+
+      // Immediately swap into a random visible square so it appears fast
+      const newIdx = allTextures.length - 1;
+      const sq = squares[Math.floor(Math.random() * squares.length)];
+      if (sq.texIdx >= contentTextures.length) {
+        const vidIdx = sq.texIdx - contentTextures.length;
+        videoElements[vidIdx].pause();
+      }
+      sq.texIdx = newIdx;
+      const newTex = allTextures[newIdx];
+      sq.contentMat.uniforms.map.value = newTex;
+      sq.contentMat.uniforms.uvOffset.value.set(newTex.offset.x, newTex.offset.y);
+      sq.contentMat.uniforms.uvRepeat.value.set(newTex.repeat.x, newTex.repeat.y);
     }
   } catch (e) {
     console.warn('Poll error:', e);
