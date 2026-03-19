@@ -574,7 +574,7 @@ async function pollUploads() {
     if (error || !data) return;
 
     for (const file of data) {
-      if (file.name === '.emptyFolderPlaceholder') continue;
+      if (!file.name.startsWith('loop_')) continue;
       if (knownUploads.has(file.name)) continue;
       const ext = file.name.split('.').pop().toLowerCase();
       const imageExts = ['jpg', 'jpeg', 'png', 'webp', 'heic'];
