@@ -25,6 +25,7 @@
     opacity: 0.9;
   }
 
+  /* ── UPLOAD AREA (initial picker) ── */
   .upload-area {
     width: 100%;
     max-width: 340px;
@@ -40,59 +41,64 @@
     position: relative;
     overflow: hidden;
   }
-  .upload-area:active {
-    transform: scale(0.97);
+  .upload-area.drag-over {
+    border-color: rgba(255,255,255,0.6);
+    background: rgba(255,255,255,0.05);
   }
-  .upload-area.has-preview {
-    border-color: rgba(255,255,255,0.4);
-  }
-  .upload-area.uploading {
-    pointer-events: none;
-    opacity: 0.6;
-  }
+  .upload-area:active { transform: scale(0.97); }
+  .upload-area.hidden { display: none; }
 
-  .upload-icon {
-    font-size: 48px;
-    margin-bottom: 16px;
-    opacity: 0.5;
-  }
-  .upload-text {
-    font-size: 17px;
-    font-weight: 500;
-    opacity: 0.6;
-  }
-  .upload-sub {
-    font-size: 13px;
-    opacity: 0.35;
-    margin-top: 6px;
-  }
-
-  .preview-img, .preview-vid {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    border-radius: 18px;
-  }
-
-  .upload-area .overlay-text {
-    position: absolute;
-    bottom: 16px;
-    left: 0; right: 0;
-    text-align: center;
-    font-size: 13px;
-    opacity: 0.7;
-    text-shadow: 0 1px 8px rgba(0,0,0,0.8);
-    display: none;
-  }
-  .upload-area.has-preview .overlay-text { display: block; }
-  .upload-area.has-preview .upload-icon,
-  .upload-area.has-preview .upload-text,
-  .upload-area.has-preview .upload-sub { display: none; }
+  .upload-icon { font-size: 48px; margin-bottom: 16px; opacity: 0.5; }
+  .upload-text { font-size: 17px; font-weight: 500; opacity: 0.6; }
+  .upload-sub { font-size: 13px; opacity: 0.35; margin-top: 6px; }
 
   input[type="file"] { display: none; }
 
+  /* ── CROP VIEW ── */
+  .crop-container {
+    display: none;
+    width: 100%;
+    max-width: 340px;
+    flex-direction: column;
+    align-items: center;
+  }
+  .crop-container.visible { display: flex; }
+
+  .crop-frame {
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 20px;
+    overflow: hidden;
+    position: relative;
+    touch-action: none;
+    cursor: grab;
+    background: #111;
+  }
+  .crop-frame:active { cursor: grabbing; }
+  .crop-frame img {
+    position: absolute;
+    user-select: none;
+    -webkit-user-drag: none;
+    pointer-events: none;
+  }
+  .crop-frame video {
+    position: absolute;
+    user-select: none;
+    pointer-events: none;
+  }
+  .crop-hint {
+    position: absolute;
+    bottom: 12px;
+    left: 0; right: 0;
+    text-align: center;
+    font-size: 12px;
+    opacity: 0.5;
+    text-shadow: 0 1px 6px rgba(0,0,0,0.9);
+    pointer-events: none;
+    transition: opacity 0.5s;
+  }
+
+  /* ── BUTTONS ── */
   .submit-btn {
     width: 100%;
     max-width: 340px;
@@ -116,14 +122,8 @@
     pointer-events: auto;
     transform: translateY(0);
   }
-  .submit-btn:active {
-    transform: scale(0.97);
-    background: #e0e0e0;
-  }
-  .submit-btn:disabled {
-    opacity: 0.4;
-    pointer-events: none;
-  }
+  .submit-btn:active { transform: scale(0.97); background: #e0e0e0; }
+  .submit-btn:disabled { opacity: 0.4; pointer-events: none; }
 
   .status {
     margin-top: 16px;
@@ -157,11 +157,18 @@
 
 <img src="Logo_Existence_Wht_1.svg" class="logo" alt="Existence">
 
+<!-- Step 1: Pick a file -->
 <div class="upload-area" id="uploadArea">
   <div class="upload-icon">+</div>
   <div class="upload-text">Tap to add a photo or video</div>
   <div class="upload-sub">It'll appear on the office screen</div>
-  <div class="overlay-text">Tap to change</div>
+</div>
+
+<!-- Step 2: Crop to square -->
+<div class="crop-container" id="cropContainer">
+  <div class="crop-frame" id="cropFrame">
+    <div class="crop-hint" id="cropHint">Drag to reposition</div>
+  </div>
 </div>
 
 <input type="file" id="fileInput" accept="image/*,video/*">
@@ -179,18 +186,51 @@ const SUPABASE_KEY = 'sb_publishable_BLiO1_y47Uh1YT9U0-1BbQ_DhuSsyXf';
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 const BUCKET = 'Uploads';
 const MAX_VIDEO_SECONDS = 15;
+const CROP_OUTPUT_SIZE = 1024; // exported square px
 
 const uploadArea = document.getElementById('uploadArea');
 const fileInput = document.getElementById('fileInput');
 const submitBtn = document.getElementById('submitBtn');
 const status = document.getElementById('status');
 const anotherBtn = document.getElementById('anotherBtn');
+const cropContainer = document.getElementById('cropContainer');
+const cropFrame = document.getElementById('cropFrame');
+const cropHint = document.getElementById('cropHint');
 
 let selectedFile = null;
+let isVideo = false;
+let mediaEl = null; // the img or video inside cropFrame
+let naturalW = 0, naturalH = 0;
 
+// Crop drag state
+let imgX = 0, imgY = 0, imgScale = 1;
+let dragStartX = 0, dragStartY = 0, dragImgX = 0, dragImgY = 0;
+let isDragging = false;
+let pinchStartDist = 0, pinchStartScale = 0;
+
+// ── FILE SELECTION ──
 uploadArea.addEventListener('click', () => fileInput.click());
 
-// Check video duration — returns a promise
+// Drag & drop
+uploadArea.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  uploadArea.classList.add('drag-over');
+});
+uploadArea.addEventListener('dragleave', () => {
+  uploadArea.classList.remove('drag-over');
+});
+uploadArea.addEventListener('drop', (e) => {
+  e.preventDefault();
+  uploadArea.classList.remove('drag-over');
+  const file = e.dataTransfer.files[0];
+  if (file) handleFile(file);
+});
+
+fileInput.addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (file) handleFile(file);
+});
+
 function getVideoDuration(file) {
   return new Promise((resolve) => {
     const vid = document.createElement('video');
@@ -204,11 +244,8 @@ function getVideoDuration(file) {
   });
 }
 
-fileInput.addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-
-  const isVideo = file.type.startsWith('video/');
+async function handleFile(file) {
+  isVideo = file.type.startsWith('video/');
 
   // Check video duration
   if (isVideo) {
@@ -222,50 +259,200 @@ fileInput.addEventListener('change', async (e) => {
   }
 
   selectedFile = file;
+  status.className = 'status';
+  status.textContent = '';
 
-  // Clear old preview
-  const existingImg = uploadArea.querySelector('.preview-img');
-  const existingVid = uploadArea.querySelector('.preview-vid');
-  if (existingImg) existingImg.remove();
-  if (existingVid) existingVid.remove();
+  // Show crop view
+  uploadArea.classList.add('hidden');
+  cropContainer.classList.add('visible');
+  cropHint.style.opacity = '0.5';
+
+  // Clear old media
+  if (mediaEl) { mediaEl.remove(); mediaEl = null; }
+
+  const url = URL.createObjectURL(file);
 
   if (isVideo) {
     const vid = document.createElement('video');
-    vid.className = 'preview-vid';
-    vid.src = URL.createObjectURL(file);
+    vid.src = url;
     vid.autoplay = true;
     vid.loop = true;
     vid.muted = true;
     vid.playsInline = true;
-    uploadArea.prepend(vid);
+    vid.onloadedmetadata = () => {
+      naturalW = vid.videoWidth;
+      naturalH = vid.videoHeight;
+      fitMedia();
+    };
+    cropFrame.prepend(vid);
+    mediaEl = vid;
   } else {
-    const img = document.createElement('img');
-    img.className = 'preview-img';
-    img.src = URL.createObjectURL(file);
-    uploadArea.prepend(img);
+    const img = new Image();
+    img.onload = () => {
+      naturalW = img.naturalWidth;
+      naturalH = img.naturalHeight;
+      fitMedia();
+    };
+    img.src = url;
+    cropFrame.prepend(img);
+    mediaEl = img;
   }
 
-  uploadArea.classList.add('has-preview');
   submitBtn.classList.add('visible');
-  status.className = 'status';
-  status.textContent = '';
   anotherBtn.classList.remove('visible');
-});
+}
+
+// Fit media to cover the square, centered
+function fitMedia() {
+  const frameSize = cropFrame.offsetWidth;
+  const aspect = naturalW / naturalH;
+  if (aspect > 1) {
+    // Landscape — fit height, overflow width
+    imgScale = frameSize / naturalH;
+  } else {
+    // Portrait or square — fit width, overflow height
+    imgScale = frameSize / naturalW;
+  }
+  const renderW = naturalW * imgScale;
+  const renderH = naturalH * imgScale;
+  imgX = (frameSize - renderW) / 2;
+  imgY = (frameSize - renderH) / 2;
+  applyTransform();
+}
+
+function applyTransform() {
+  if (!mediaEl) return;
+  const renderW = naturalW * imgScale;
+  const renderH = naturalH * imgScale;
+  mediaEl.style.width = renderW + 'px';
+  mediaEl.style.height = renderH + 'px';
+  mediaEl.style.left = imgX + 'px';
+  mediaEl.style.top = imgY + 'px';
+}
+
+function clampPosition() {
+  const frameSize = cropFrame.offsetWidth;
+  const renderW = naturalW * imgScale;
+  const renderH = naturalH * imgScale;
+  // Don't let edges show — image must cover the frame
+  imgX = Math.min(0, Math.max(frameSize - renderW, imgX));
+  imgY = Math.min(0, Math.max(frameSize - renderH, imgY));
+}
+
+// ── DRAG (mouse + touch) ──
+cropFrame.addEventListener('mousedown', onDragStart);
+cropFrame.addEventListener('touchstart', onTouchStart, { passive: false });
+window.addEventListener('mousemove', onDragMove);
+window.addEventListener('mouseup', onDragEnd);
+window.addEventListener('touchmove', onTouchMove, { passive: false });
+window.addEventListener('touchend', onTouchEnd);
+
+function onDragStart(e) {
+  isDragging = true;
+  dragStartX = e.clientX;
+  dragStartY = e.clientY;
+  dragImgX = imgX;
+  dragImgY = imgY;
+  cropHint.style.opacity = '0';
+}
+
+function onDragMove(e) {
+  if (!isDragging) return;
+  imgX = dragImgX + (e.clientX - dragStartX);
+  imgY = dragImgY + (e.clientY - dragStartY);
+  clampPosition();
+  applyTransform();
+}
+
+function onDragEnd() { isDragging = false; }
+
+function onTouchStart(e) {
+  if (e.touches.length === 2) {
+    e.preventDefault();
+    pinchStartDist = getTouchDist(e);
+    pinchStartScale = imgScale;
+  } else if (e.touches.length === 1) {
+    isDragging = true;
+    dragStartX = e.touches[0].clientX;
+    dragStartY = e.touches[0].clientY;
+    dragImgX = imgX;
+    dragImgY = imgY;
+    cropHint.style.opacity = '0';
+  }
+}
+
+function onTouchMove(e) {
+  if (e.touches.length === 2) {
+    e.preventDefault();
+    const dist = getTouchDist(e);
+    const frameSize = cropFrame.offsetWidth;
+    const minScale = Math.max(frameSize / naturalW, frameSize / naturalH);
+    const newScale = pinchStartScale * (dist / pinchStartDist);
+    imgScale = Math.max(minScale, Math.min(newScale, minScale * 4));
+    clampPosition();
+    applyTransform();
+  } else if (isDragging && e.touches.length === 1) {
+    imgX = dragImgX + (e.touches[0].clientX - dragStartX);
+    imgY = dragImgY + (e.touches[0].clientY - dragStartY);
+    clampPosition();
+    applyTransform();
+  }
+}
+
+function onTouchEnd() { isDragging = false; }
+
+function getTouchDist(e) {
+  const dx = e.touches[0].clientX - e.touches[1].clientX;
+  const dy = e.touches[0].clientY - e.touches[1].clientY;
+  return Math.sqrt(dx * dx + dy * dy);
+}
+
+// ── CROP & UPLOAD ──
+function cropToBlob() {
+  return new Promise((resolve) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = CROP_OUTPUT_SIZE;
+    canvas.height = CROP_OUTPUT_SIZE;
+    const ctx = canvas.getContext('2d');
+    const frameSize = cropFrame.offsetWidth;
+    const scale = CROP_OUTPUT_SIZE / frameSize;
+    // Source rect in natural image coordinates
+    const sx = -imgX / imgScale;
+    const sy = -imgY / imgScale;
+    const sSize = frameSize / imgScale;
+    if (isVideo) {
+      ctx.drawImage(mediaEl, sx, sy, sSize, sSize, 0, 0, CROP_OUTPUT_SIZE, CROP_OUTPUT_SIZE);
+      canvas.toBlob(resolve, 'image/jpeg', 0.9);
+    } else {
+      ctx.drawImage(mediaEl, sx, sy, sSize, sSize, 0, 0, CROP_OUTPUT_SIZE, CROP_OUTPUT_SIZE);
+      canvas.toBlob(resolve, 'image/jpeg', 0.9);
+    }
+  });
+}
 
 submitBtn.addEventListener('click', async () => {
   if (!selectedFile) return;
 
   submitBtn.disabled = true;
   submitBtn.textContent = 'Uploading...';
-  uploadArea.classList.add('uploading');
   status.className = 'status show';
   status.textContent = 'Sending to the loop...';
 
   try {
-    const ext = selectedFile.name.split('.').pop().toLowerCase();
-    const uniqueName = 'loop_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '.' + ext;
+    let uploadData, uploadName;
 
-    const { error } = await supabase.storage.from(BUCKET).upload(uniqueName, selectedFile, {
+    if (isVideo) {
+      // Upload video as-is (loop handles center-crop)
+      const ext = selectedFile.name.split('.').pop().toLowerCase();
+      uploadName = 'loop_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '.' + ext;
+      uploadData = selectedFile;
+    } else {
+      // Upload cropped square JPEG
+      uploadName = 'loop_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '.jpg';
+      uploadData = await cropToBlob();
+    }
+
+    const { error } = await supabase.storage.from(BUCKET).upload(uploadName, uploadData, {
       cacheControl: '3600',
       upsert: false,
     });
@@ -282,18 +469,17 @@ submitBtn.addEventListener('click', async () => {
     console.error(err);
     submitBtn.disabled = false;
     submitBtn.textContent = 'Add to the Loop';
-    uploadArea.classList.remove('uploading');
   }
 });
 
+// ── RESET ──
 anotherBtn.addEventListener('click', () => {
   selectedFile = null;
+  isVideo = false;
   fileInput.value = '';
-  const existingImg = uploadArea.querySelector('.preview-img');
-  const existingVid = uploadArea.querySelector('.preview-vid');
-  if (existingImg) existingImg.remove();
-  if (existingVid) existingVid.remove();
-  uploadArea.classList.remove('has-preview', 'uploading');
+  if (mediaEl) { mediaEl.remove(); mediaEl = null; }
+  cropContainer.classList.remove('visible');
+  uploadArea.classList.remove('hidden');
   submitBtn.textContent = 'Add to the Loop';
   submitBtn.disabled = false;
   submitBtn.classList.remove('visible');
