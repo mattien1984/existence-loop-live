@@ -528,24 +528,39 @@ window.addEventListener('resize', () => {
 const knownUploads = new Set();
 const POLL_INTERVAL = 10000; // check every 10 seconds
 
-function addUploadedTexture(url) {
-  const tex = loader.load(url, (t) => {
-    t.crossOrigin = 'anonymous';
-    const img = t.image;
-    const aspect = img.width / img.height;
-    if (aspect > 1) {
-      t.repeat.set(1 / aspect, 1);
-      t.offset.set((1 - 1 / aspect) / 2, 0);
-    } else {
-      t.repeat.set(1, aspect);
-      t.offset.set(0, (1 - aspect) / 2);
-    }
-  });
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.crossOrigin = 'anonymous';
-  contentTextures.push(tex);
-  allTextures.push(tex);
+function addUploadedTexture(url, isVideo) {
+  if (isVideo) {
+    const vid = document.createElement('video');
+    vid.src = url;
+    vid.loop = true;
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.crossOrigin = 'anonymous';
+    vid.preload = 'auto';
+    videoElements.push(vid);
+    const tex = new THREE.VideoTexture(vid);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    allTextures.push(tex);
+  } else {
+    const tex = loader.load(url, (t) => {
+      t.crossOrigin = 'anonymous';
+      const img = t.image;
+      const aspect = img.width / img.height;
+      if (aspect > 1) {
+        t.repeat.set(1 / aspect, 1);
+        t.offset.set((1 - 1 / aspect) / 2, 0);
+      } else {
+        t.repeat.set(1, aspect);
+        t.offset.set(0, (1 - aspect) / 2);
+      }
+    });
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.crossOrigin = 'anonymous';
+    contentTextures.push(tex);
+    allTextures.push(tex);
+  }
   // Reset shuffle bag so new content enters rotation
   shuffleBag = [];
 }
@@ -561,12 +576,13 @@ async function pollUploads() {
     for (const file of data) {
       if (file.name === '.emptyFolderPlaceholder') continue;
       if (knownUploads.has(file.name)) continue;
-      // Only load image files (skip videos for now — mobile uploads are photos)
       const ext = file.name.split('.').pop().toLowerCase();
-      if (!['jpg', 'jpeg', 'png', 'webp', 'heic'].includes(ext)) continue;
+      const imageExts = ['jpg', 'jpeg', 'png', 'webp', 'heic'];
+      const videoExts = ['mp4', 'webm', 'mov'];
+      if (!imageExts.includes(ext) && !videoExts.includes(ext)) continue;
       knownUploads.add(file.name);
       const { data: urlData } = supabase.storage.from(BUCKET).getPublicUrl(file.name);
-      addUploadedTexture(urlData.publicUrl);
+      addUploadedTexture(urlData.publicUrl, videoExts.includes(ext));
     }
   } catch (e) {
     console.warn('Poll error:', e);

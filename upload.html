@@ -67,7 +67,7 @@
     margin-top: 6px;
   }
 
-  .preview-img {
+  .preview-img, .preview-vid {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -131,6 +131,7 @@
     opacity: 0;
     transition: opacity 0.3s;
     text-align: center;
+    max-width: 340px;
   }
   .status.show { opacity: 0.7; }
   .status.success { color: #6fcf97; opacity: 1; }
@@ -158,12 +159,12 @@
 
 <div class="upload-area" id="uploadArea">
   <div class="upload-icon">+</div>
-  <div class="upload-text">Tap to add a photo</div>
+  <div class="upload-text">Tap to add a photo or video</div>
   <div class="upload-sub">It'll appear on the office screen</div>
   <div class="overlay-text">Tap to change</div>
 </div>
 
-<input type="file" id="fileInput" accept="image/*">
+<input type="file" id="fileInput" accept="image/*,video/*">
 
 <button class="submit-btn" id="submitBtn">Add to the Loop</button>
 
@@ -177,6 +178,7 @@ const SUPABASE_URL = 'https://evxibanqsillavntiqul.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_BLiO1_y47Uh1YT9U0-1BbQ_DhuSsyXf';
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 const BUCKET = 'Uploads';
+const MAX_VIDEO_SECONDS = 15;
 
 const uploadArea = document.getElementById('uploadArea');
 const fileInput = document.getElementById('fileInput');
@@ -188,20 +190,61 @@ let selectedFile = null;
 
 uploadArea.addEventListener('click', () => fileInput.click());
 
-fileInput.addEventListener('change', (e) => {
+// Check video duration — returns a promise
+function getVideoDuration(file) {
+  return new Promise((resolve) => {
+    const vid = document.createElement('video');
+    vid.preload = 'metadata';
+    vid.onloadedmetadata = () => {
+      URL.revokeObjectURL(vid.src);
+      resolve(vid.duration);
+    };
+    vid.onerror = () => resolve(0);
+    vid.src = URL.createObjectURL(file);
+  });
+}
+
+fileInput.addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
 
+  const isVideo = file.type.startsWith('video/');
+
+  // Check video duration
+  if (isVideo) {
+    const duration = await getVideoDuration(file);
+    if (duration > MAX_VIDEO_SECONDS) {
+      status.className = 'status error';
+      status.textContent = `Videos must be ${MAX_VIDEO_SECONDS} seconds or less. That one was ${Math.ceil(duration)}s.`;
+      fileInput.value = '';
+      return;
+    }
+  }
+
   selectedFile = file;
 
-  // Show preview
-  const existing = uploadArea.querySelector('.preview-img');
-  if (existing) existing.remove();
+  // Clear old preview
+  const existingImg = uploadArea.querySelector('.preview-img');
+  const existingVid = uploadArea.querySelector('.preview-vid');
+  if (existingImg) existingImg.remove();
+  if (existingVid) existingVid.remove();
 
-  const img = document.createElement('img');
-  img.className = 'preview-img';
-  img.src = URL.createObjectURL(file);
-  uploadArea.prepend(img);
+  if (isVideo) {
+    const vid = document.createElement('video');
+    vid.className = 'preview-vid';
+    vid.src = URL.createObjectURL(file);
+    vid.autoplay = true;
+    vid.loop = true;
+    vid.muted = true;
+    vid.playsInline = true;
+    uploadArea.prepend(vid);
+  } else {
+    const img = document.createElement('img');
+    img.className = 'preview-img';
+    img.src = URL.createObjectURL(file);
+    uploadArea.prepend(img);
+  }
+
   uploadArea.classList.add('has-preview');
   submitBtn.classList.add('visible');
   status.className = 'status';
@@ -246,8 +289,10 @@ submitBtn.addEventListener('click', async () => {
 anotherBtn.addEventListener('click', () => {
   selectedFile = null;
   fileInput.value = '';
-  const existing = uploadArea.querySelector('.preview-img');
-  if (existing) existing.remove();
+  const existingImg = uploadArea.querySelector('.preview-img');
+  const existingVid = uploadArea.querySelector('.preview-vid');
+  if (existingImg) existingImg.remove();
+  if (existingVid) existingVid.remove();
   uploadArea.classList.remove('has-preview', 'uploading');
   submitBtn.textContent = 'Add to the Loop';
   submitBtn.disabled = false;
